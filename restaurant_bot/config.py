@@ -22,10 +22,14 @@ POLL_OPTION_MAX_LEN = 55  # Discord poll answer text limit (Q29)
 MAX_POLL_OPTIONS = 10  # (Q12 / Q13)
 NEW_RESTAURANT_WEIGHT = 1.0  # (Q16)
 MIN_ACTIVE_TO_START_POLL = 2  # (Q13)
+MAX_ENRICHMENT_ATTEMPTS = 3  # retries for a failed web-search enrichment (T20, Q8)
 
 
 class ConfigError(RuntimeError):
     """Raised when the environment is missing or invalid."""
+
+
+DEFAULT_OPENAI_MODEL = "gpt-4.1"
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,9 @@ class Config:
     ema_lambda: float
     weight_floor: float
     reminder_hour: int  # local hour on the visit date to ping the winning voters
+    openai_api_key: str
+    openai_model: str
+    restaurant_city: str  # location hint fed to the enrichment web search (T20)
 
 
 def _get_float(name: str, default: float) -> float:
@@ -89,6 +96,22 @@ def load_config(*, load_dotenv_file: bool = True) -> Config:
     if not (0 <= reminder_hour <= 23):
         raise ConfigError(f"REMINDER_HOUR must be 0-23, got {reminder_hour}")
 
+    openai_api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not openai_api_key:
+        raise ConfigError(
+            "OPENAI_API_KEY is not set. Restaurant enrichment needs an OpenAI API key; "
+            "add it to .env (see .env.example)."
+        )
+
+    openai_model = os.environ.get("OPENAI_MODEL", "").strip() or DEFAULT_OPENAI_MODEL
+
+    restaurant_city = os.environ.get("RESTAURANT_CITY", "").strip()
+    if not restaurant_city:
+        raise ConfigError(
+            "RESTAURANT_CITY is not set. Set it to the city the group eats in "
+            '(e.g. "Hamburg, Germany") so name lookups resolve locally.'
+        )
+
     return Config(
         discord_token=token,
         tz=tz,
@@ -97,4 +120,7 @@ def load_config(*, load_dotenv_file: bool = True) -> Config:
         ema_lambda=ema_lambda,
         weight_floor=weight_floor,
         reminder_hour=reminder_hour,
+        openai_api_key=openai_api_key,
+        openai_model=openai_model,
+        restaurant_city=restaurant_city,
     )

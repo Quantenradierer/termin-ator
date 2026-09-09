@@ -61,7 +61,9 @@ class _Registrar(discord.Client):
             else:
                 # Register the same commands the bot uses. The callbacks are never
                 # invoked here, so a dependency stub is fine.
-                deps = Deps(config=self._config, db=None, scheduler=None)  # type: ignore[arg-type]
+                deps = Deps(  # type: ignore[arg-type]
+                    config=self._config, db=None, scheduler=None, enrichment=None
+                )
                 for module in (add_cmd, list_cmd, remove, reactivate, poll):
                     module.setup(self.tree, deps)
                 self.tree.copy_global_to(guild=self._guild)

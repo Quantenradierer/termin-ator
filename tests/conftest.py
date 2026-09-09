@@ -20,6 +20,9 @@ def config() -> Config:
         ema_lambda=0.3,
         weight_floor=0.05,
         reminder_hour=9,
+        openai_api_key="test-openai-key",
+        openai_model="gpt-4.1",
+        restaurant_city="Hamburg, Germany",
     )
 
 

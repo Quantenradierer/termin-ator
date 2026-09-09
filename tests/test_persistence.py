@@ -57,8 +57,14 @@ async def test_migration_adds_visit_date(tmp_path) -> None:
             "SELECT name FROM sqlite_master WHERE type='table' AND name='reminders'"
         ) as cur:
             assert await cur.fetchone() is not None
+        # v4 enrichment columns were added by ALTER
+        async with db._conn.execute("PRAGMA table_info(restaurants)") as cur:
+            cols = {r["name"] for r in await cur.fetchall()}
+        assert {"opening_hours_json", "enrichment_status", "enrichment_attempts"} <= cols
+        assert retired[0].enrichment is not None
+        assert retired[0].enrichment.status == "pending"
         async with db._conn.execute("SELECT version FROM schema_version") as cur:
-            assert (await cur.fetchone())["version"] == 3
+            assert (await cur.fetchone())["version"] == 4
     finally:
         await db.close()
 

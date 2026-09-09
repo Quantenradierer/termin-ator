@@ -2,6 +2,10 @@
 
 Single shared dataset -- no ``guild_id`` (Q3). A poll archive is kept so weights can be
 audited or rebuilt if ``EMA_LAMBDA`` changes (Q32).
+
+Schema v4 (T20) adds web-search enrichment columns to ``restaurants`` (canonical name,
+address/area, category, Google-style opening-hours JSON, rating, ..., plus
+``enrichment_status`` / ``enrichment_attempts`` for the background worker).
 """
 
 from __future__ import annotations
@@ -13,20 +17,67 @@ from dataclasses import dataclass
 
 import aiosqlite
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+# Enrichment columns added to `restaurants` at v4 (T20). Kept as one list so the fresh-DB
+# schema and the ALTER-based migration stay in sync.
+_ENRICHMENT_COLUMNS: list[tuple[str, str]] = [
+    ("canonical_name", "TEXT"),
+    ("address", "TEXT"),
+    ("city", "TEXT"),
+    ("country", "TEXT"),
+    ("area", "TEXT"),
+    ("latitude", "REAL"),
+    ("longitude", "REAL"),
+    ("category", "TEXT"),
+    ("opening_hours_json", "TEXT"),
+    ("website_url", "TEXT"),
+    ("booking_url", "TEXT"),
+    ("phone", "TEXT"),
+    ("price_range", "TEXT"),
+    ("rating", "REAL"),
+    ("description", "TEXT"),
+    ("source_url", "TEXT"),
+    ("permanently_closed", "INTEGER NOT NULL DEFAULT 0"),
+    ("raw_response", "TEXT"),
+    ("enriched_at", "TEXT"),
+    ("enrichment_status", "TEXT NOT NULL DEFAULT 'pending'"),
+    ("enrichment_attempts", "INTEGER NOT NULL DEFAULT 0"),
+]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS restaurants (
-    id          INTEGER PRIMARY KEY,
-    text        TEXT    NOT NULL,
-    text_norm   TEXT    NOT NULL UNIQUE,
-    weight      REAL    NOT NULL DEFAULT 1.0,
-    active      INTEGER NOT NULL DEFAULT 1,
-    created_at  TEXT    NOT NULL,
-    retired_at  TEXT,
-    visit_date  TEXT
+    id                  INTEGER PRIMARY KEY,
+    text                TEXT    NOT NULL,
+    text_norm           TEXT    NOT NULL UNIQUE,
+    weight              REAL    NOT NULL DEFAULT 1.0,
+    active              INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT    NOT NULL,
+    retired_at          TEXT,
+    visit_date          TEXT,
+    canonical_name      TEXT,
+    address             TEXT,
+    city                TEXT,
+    country             TEXT,
+    area                TEXT,
+    latitude            REAL,
+    longitude           REAL,
+    category            TEXT,
+    opening_hours_json  TEXT,
+    website_url         TEXT,
+    booking_url         TEXT,
+    phone               TEXT,
+    price_range         TEXT,
+    rating              REAL,
+    description         TEXT,
+    source_url          TEXT,
+    permanently_closed  INTEGER NOT NULL DEFAULT 0,
+    raw_response        TEXT,
+    enriched_at         TEXT,
+    enrichment_status   TEXT    NOT NULL DEFAULT 'pending',
+    enrichment_attempts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS active_poll (
@@ -87,6 +138,38 @@ class AlreadyExists(Exception):
     """A restaurant with the same normalised text already exists."""
 
 
+ENRICHMENT_PENDING = "pending"
+ENRICHMENT_OK = "ok"
+ENRICHMENT_FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class RestaurantEnrichment:
+    """Web-search metadata for a restaurant (T20). All fields nullable; ``status`` says
+    whether the lookup has run (``pending`` / ``ok`` / ``failed``)."""
+
+    status: str
+    attempts: int
+    canonical_name: str | None = None
+    address: str | None = None
+    city: str | None = None
+    country: str | None = None
+    area: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    category: str | None = None
+    opening_hours: list[dict] | None = None  # Google-style periods array
+    website_url: str | None = None
+    booking_url: str | None = None
+    phone: str | None = None
+    price_range: str | None = None
+    rating: float | None = None
+    description: str | None = None
+    source_url: str | None = None
+    permanently_closed: bool = False
+    enriched_at: str | None = None
+
+
 @dataclass(frozen=True)
 class Restaurant:
     id: int
@@ -97,6 +180,7 @@ class Restaurant:
     created_at: str
     retired_at: str | None
     visit_date: str | None  # dinner date of the poll this restaurant won (Q9)
+    enrichment: RestaurantEnrichment | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +241,39 @@ def _row_to_reminder(row: aiosqlite.Row) -> Reminder:
     )
 
 
+def _row_to_enrichment(row: aiosqlite.Row) -> RestaurantEnrichment | None:
+    keys = row.keys()
+    if "enrichment_status" not in keys:
+        return None
+    raw_hours = row["opening_hours_json"] if "opening_hours_json" in keys else None
+    try:
+        hours = json.loads(raw_hours) if raw_hours else None
+    except (TypeError, ValueError):
+        hours = None
+    return RestaurantEnrichment(
+        status=row["enrichment_status"],
+        attempts=row["enrichment_attempts"],
+        canonical_name=row["canonical_name"],
+        address=row["address"],
+        city=row["city"],
+        country=row["country"],
+        area=row["area"],
+        latitude=row["latitude"],
+        longitude=row["longitude"],
+        category=row["category"],
+        opening_hours=hours,
+        website_url=row["website_url"],
+        booking_url=row["booking_url"],
+        phone=row["phone"],
+        price_range=row["price_range"],
+        rating=row["rating"],
+        description=row["description"],
+        source_url=row["source_url"],
+        permanently_closed=bool(row["permanently_closed"]),
+        enriched_at=row["enriched_at"],
+    )
+
+
 def _row_to_restaurant(row: aiosqlite.Row) -> Restaurant:
     keys = row.keys()
     return Restaurant(
@@ -168,6 +285,7 @@ def _row_to_restaurant(row: aiosqlite.Row) -> Restaurant:
         created_at=row["created_at"],
         retired_at=row["retired_at"],
         visit_date=row["visit_date"] if "visit_date" in keys else None,
+        enrichment=_row_to_enrichment(row),
     )
 
 
@@ -216,6 +334,12 @@ class Database:
                 ") WHERE active = 0 AND visit_date IS NULL"
             )
         # v3 adds the `reminders` table, already created by executescript(_SCHEMA).
+        if current < 4:
+            async with self._conn.execute("PRAGMA table_info(restaurants)") as cur:
+                existing = {r["name"] for r in await cur.fetchall()}
+            for name, decl in _ENRICHMENT_COLUMNS:
+                if name not in existing:
+                    await self._conn.execute(f"ALTER TABLE restaurants ADD COLUMN {name} {decl}")
         await self._conn.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
 
     async def close(self) -> None:
@@ -266,13 +390,89 @@ class Database:
             return [_row_to_restaurant(r) for r in await cur.fetchall()]
 
     async def reactivate(self, restaurant_id: int) -> None:
-        """Bring a retired restaurant back into rotation with a fresh weight of 1.0."""
+        """Bring a retired restaurant back into rotation with a fresh weight of 1.0.
+
+        Also re-queues enrichment (Q23): stale hours / a stale ``permanently_closed`` flag
+        get refreshed on the next worker pass, which will re-retire it if it is still shut.
+        """
         await self._conn.execute(
             "UPDATE restaurants SET active = 1, retired_at = NULL, visit_date = NULL, "
-            "weight = 1.0 WHERE id = ?",
+            "weight = 1.0, permanently_closed = 0, enrichment_status = 'pending', "
+            "enrichment_attempts = 0 WHERE id = ?",
             (restaurant_id,),
         )
         await self._conn.commit()
+
+    # -- enrichment (T20) -------------------------------------------
+    async def list_pending_enrichment(self, *, max_attempts: int) -> list[Restaurant]:
+        """Rows the enrichment worker should still try: ``pending``, plus ``failed`` ones
+        that have not yet used up their ``max_attempts`` retries (Q8)."""
+        async with self._conn.execute(
+            "SELECT * FROM restaurants WHERE enrichment_status = 'pending' "
+            "OR (enrichment_status = 'failed' AND enrichment_attempts < ?) "
+            "ORDER BY id ASC",
+            (max_attempts,),
+        ) as cur:
+            return [_row_to_restaurant(r) for r in await cur.fetchall()]
+
+    async def mark_enrichment_failed(self, restaurant_id: int) -> None:
+        await self._conn.execute(
+            "UPDATE restaurants SET enrichment_status = 'failed', "
+            "enrichment_attempts = enrichment_attempts + 1 WHERE id = ?",
+            (restaurant_id,),
+        )
+        await self._conn.commit()
+
+    async def apply_enrichment(
+        self,
+        restaurant_id: int,
+        meta: RestaurantEnrichment,
+        *,
+        now: _dt.datetime,
+        raw_response: str,
+    ) -> Restaurant:
+        """Store a successful lookup: fill the metadata columns, set ``enrichment_status =
+        'ok'``, and -- if the place is permanently closed -- retire it (Q13/Q24, no special
+        handling for a live poll). ``meta.status`` / ``meta.attempts`` are ignored here."""
+        hours_json = json.dumps(meta.opening_hours) if meta.opening_hours is not None else None
+        await self._conn.execute(
+            "UPDATE restaurants SET "
+            "canonical_name = ?, address = ?, city = ?, country = ?, area = ?, "
+            "latitude = ?, longitude = ?, category = ?, opening_hours_json = ?, "
+            "website_url = ?, booking_url = ?, phone = ?, price_range = ?, rating = ?, "
+            "description = ?, source_url = ?, permanently_closed = ?, raw_response = ?, "
+            "enriched_at = ?, enrichment_status = 'ok' "
+            "WHERE id = ?",
+            (
+                meta.canonical_name,
+                meta.address,
+                meta.city,
+                meta.country,
+                meta.area,
+                meta.latitude,
+                meta.longitude,
+                meta.category,
+                hours_json,
+                meta.website_url,
+                meta.booking_url,
+                meta.phone,
+                meta.price_range,
+                meta.rating,
+                meta.description,
+                meta.source_url,
+                int(meta.permanently_closed),
+                raw_response,
+                now.isoformat(),
+                restaurant_id,
+            ),
+        )
+        if meta.permanently_closed:
+            await self._conn.execute(
+                "UPDATE restaurants SET active = 0, retired_at = ? WHERE id = ? AND active = 1",
+                (now.isoformat(), restaurant_id),
+            )
+        await self._conn.commit()
+        return await self.get_restaurant(restaurant_id)
 
     async def count_active(self) -> int:
         async with self._conn.execute(

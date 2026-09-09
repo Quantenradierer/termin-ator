@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .config import Config
 from .db import Database
+from .enrichment_worker import EnrichmentWorker
 from .lifecycle import PollScheduler
 
 
@@ -14,3 +15,4 @@ class Deps:
     config: Config
     db: Database
     scheduler: PollScheduler
+    enrichment: EnrichmentWorker

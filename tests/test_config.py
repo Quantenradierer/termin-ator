@@ -13,6 +13,9 @@ def _env(monkeypatch, **overrides: str | None) -> None:
         "EMA_LAMBDA": "0.3",
         "WEIGHT_FLOOR": "0.05",
         "REMINDER_HOUR": "9",
+        "OPENAI_API_KEY": "sk-test",
+        "OPENAI_MODEL": "gpt-4.1",
+        "RESTAURANT_CITY": "Hamburg, Germany",
     }
     base.update(overrides)
     for key, value in base.items():
@@ -29,6 +32,8 @@ def test_valid(monkeypatch) -> None:
     assert cfg.tz_name == "Europe/Berlin"
     assert cfg.ema_lambda == 0.3
     assert cfg.weight_floor == 0.05
+    assert cfg.openai_api_key == "sk-test"
+    assert cfg.restaurant_city == "Hamburg, Germany"
 
 
 def test_missing_token(monkeypatch) -> None:
@@ -71,6 +76,7 @@ def test_defaults_applied(monkeypatch) -> None:
         EMA_LAMBDA=None,
         WEIGHT_FLOOR=None,
         REMINDER_HOUR=None,
+        OPENAI_MODEL=None,
     )
     cfg = load_config(load_dotenv_file=False)
     assert cfg.tz_name == "Europe/Berlin"
@@ -78,3 +84,16 @@ def test_defaults_applied(monkeypatch) -> None:
     assert cfg.ema_lambda == 0.3
     assert cfg.weight_floor == 0.05
     assert cfg.reminder_hour == 9
+    assert cfg.openai_model == "gpt-4.1"
+
+
+def test_missing_openai_key(monkeypatch) -> None:
+    _env(monkeypatch, OPENAI_API_KEY=None)
+    with pytest.raises(ConfigError):
+        load_config(load_dotenv_file=False)
+
+
+def test_missing_restaurant_city(monkeypatch) -> None:
+    _env(monkeypatch, RESTAURANT_CITY=None)
+    with pytest.raises(ConfigError):
+        load_config(load_dotenv_file=False)

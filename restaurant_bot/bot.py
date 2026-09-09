@@ -6,6 +6,7 @@ everyone (Q8). The bot needs no privileged intents.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
@@ -16,6 +17,7 @@ from .commands import list_cmd, poll, reactivate, remove
 from .config import Config, ConfigError, load_config
 from .db import Database
 from .deps import Deps
+from .enrichment_worker import EnrichmentWorker
 from .lifecycle import PollScheduler
 from .strings_de import generic_error
 
@@ -29,13 +31,21 @@ class RestaurantBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.db: Database | None = None
         self.scheduler: PollScheduler | None = None
+        self.enrichment: EnrichmentWorker | None = None
+        self._enrich_reconcile_task: asyncio.Task[None] | None = None
         self._synced = False
 
     async def setup_hook(self) -> None:
         self.db = await Database.connect(self.config.sqlite_path)
         self.scheduler = PollScheduler(self, self.db, self.config)
+        self.enrichment = EnrichmentWorker(self.db, self.config)
 
-        deps = Deps(config=self.config, db=self.db, scheduler=self.scheduler)
+        deps = Deps(
+            config=self.config,
+            db=self.db,
+            scheduler=self.scheduler,
+            enrichment=self.enrichment,
+        )
         for module in (add_cmd, list_cmd, remove, reactivate, poll):
             module.setup(self.tree, deps)
         self.tree.on_error = self._on_app_command_error
@@ -46,6 +56,7 @@ class RestaurantBot(discord.Client):
 
     async def on_ready(self) -> None:
         assert self.scheduler is not None
+        assert self.enrichment is not None
         log.info(
             "Logged in as %s (guilds: %s)",
             self.user,
@@ -53,10 +64,15 @@ class RestaurantBot(discord.Client):
         )
         await self.scheduler.reconcile()
         self.scheduler.start_safety_net()
+        # Enrichment reconcile can be many slow API calls; don't stall on_ready on it.
+        self._enrich_reconcile_task = asyncio.create_task(self.enrichment.reconcile())
+        self.enrichment.start_safety_net()
 
     async def close(self) -> None:
         if self.scheduler is not None:
             await self.scheduler.shutdown()
+        if self.enrichment is not None:
+            await self.enrichment.shutdown()
         if self.db is not None:
             await self.db.close()
         await super().close()

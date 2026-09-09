@@ -26,6 +26,8 @@ dependencies, and the design questions (`Qn`) it traces back to.
 | T17 | [README & Discord app setup docs](T17-readme-setup.md) | all |
 | T18 | [`/reactivate-restaurant` command](T18-cmd-reactivate-restaurant.md) | T04, T05, T06 |
 | T19 | [Visit-day reminder](T19-visit-day-reminder.md) | T04, T06, T14, T15 |
+| T20 | [Restaurant enrichment via OpenAI web search](T20-restaurant-enrichment.md) | T02, T04, T05, T10 |
+| T21 | ["Is it open on the dinner date" + enriched list display](T21-open-on-date.md) | T13, T20 |
 
 ## Cross-cutting design decisions
 
@@ -35,3 +37,5 @@ dependencies, and the design questions (`Qn`) it traces back to.
 - Command names/args in English; **every** user-facing message in German. Code/comments English. (Q24)
 - All commands open to everyone. (Q8)
 - One active poll at a time; `/start-poll` force-ends a running poll with no friction. (Q10, Q27)
+- Restaurant enrichment (T20/T21) traces to a separate design interview; its decisions are
+  cited in those tickets as `EQ1`–`EQ26`.

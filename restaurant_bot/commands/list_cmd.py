@@ -53,7 +53,18 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
         else:
             lines.append(strings_de.list_header_active())
             for i, r in enumerate(active, start=1):
-                lines.append(strings_de.list_active_line(i, r.text, r.weight))
+                meta = r.enrichment
+                lines.append(
+                    strings_de.list_active_line(
+                        i,
+                        r.text,
+                        r.weight,
+                        canonical=meta.canonical_name if meta else None,
+                        category=meta.category if meta else None,
+                        area=meta.area if meta else None,
+                        rating=meta.rating if meta else None,
+                    )
+                )
 
         blocks = _chunk(lines)
         if retired:

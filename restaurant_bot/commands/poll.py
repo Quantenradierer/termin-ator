@@ -18,12 +18,23 @@ from ..config import (
     MIN_POLL_DURATION_HOURS,
 )
 from ..core.dates import BadDateFormat, DateInPast, parse_dinner_date
+from ..core.opening_hours import is_open_on
 from ..core.poll_close import archive_discarded
 from ..core.sampling import weighted_sample_without_replacement
 from ..db import ActivePoll, Restaurant
 from ..deps import Deps
 
 log = logging.getLogger(__name__)
+
+
+def _open_on(restaurant: Restaurant, dinner: _dt.date) -> bool:
+    """Drop restaurants known to be shut at 19:00 on the dinner date, or permanently closed
+    (Q9/Q13). Unknown hours count as open (Q10)."""
+    meta = restaurant.enrichment
+    if meta is not None and meta.permanently_closed:
+        return False
+    hours = meta.opening_hours if meta is not None else None
+    return is_open_on(hours, dinner)
 
 
 def _select(restaurants: list[Restaurant], rng: random.Random) -> list[Restaurant]:
@@ -83,12 +94,15 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
         duration = max(MIN_POLL_DURATION_HOURS, min(MAX_POLL_DURATION_HOURS, duration))
 
         active_restaurants = await deps.db.list_active()
-        if len(active_restaurants) < MIN_ACTIVE_TO_START_POLL:
+        # Silently drop restaurants that are closed at 19:00 on the dinner date (Q9).
+        open_restaurants = [r for r in active_restaurants if _open_on(r, dinner)]
+        if len(open_restaurants) < MIN_ACTIVE_TO_START_POLL:
             await interaction.response.send_message(
                 strings_de.poll_not_enough_restaurants(MIN_ACTIVE_TO_START_POLL),
                 ephemeral=True,
             )
             return
+        active_restaurants = open_restaurants
 
         await interaction.response.defer(ephemeral=True)
 

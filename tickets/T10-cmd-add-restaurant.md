@@ -5,7 +5,13 @@
 
 ## Context
 Adds one free-text string — a name, a URL, a Maps link, anything. Open to everyone.
-Structured fields (name/url/hours) are explicitly out of scope for now.
+The stored string stays exactly as typed; it remains the dedup key and the Discord poll
+answer text.
+
+**Since T20**, a successful insert also calls `EnrichmentWorker.enqueue(id)` to kick off a
+background web-search lookup (canonical name, address/area, category, opening hours,
+rating, permanently-closed flag). The `/add-restaurant` reply is unchanged and does **not**
+wait for it — enriched data appears in `/list-restaurants` later.
 
 ## Requirements
 - Slash command `add-restaurant` with one required string arg (`text`).
@@ -16,8 +22,9 @@ Structured fields (name/url/hours) are explicitly out of scope for now.
 - Duplicate detection: `text_norm = text.strip().casefold()`. If a row with that `text_norm`
   exists (active **or** retired) → reply German "steht schon auf der Liste", do **not** insert,
   do not error.
-- On success: insert with `weight = 1.0`, `active = 1`, `created_at = now UTC`; reply German
-  confirmation echoing the stored string.
+- On success: insert with `weight = 1.0`, `active = 1`, `created_at = now UTC`,
+  `enrichment_status = 'pending'`; call `deps.enrichment.enqueue(restaurant.id)`; reply
+  German confirmation echoing the stored string.
 - Replies can be public (non-ephemeral) so the group sees additions.
 
 ## Acceptance criteria

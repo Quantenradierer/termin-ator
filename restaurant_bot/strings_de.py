@@ -55,8 +55,31 @@ def list_empty() -> str:
     )
 
 
-def list_active_line(index: int, text: str, weight: float) -> str:
-    return f"{index}. {text} — {format_weight(weight)}"
+def list_active_line(
+    index: int,
+    text: str,
+    weight: float,
+    *,
+    canonical: str | None = None,
+    category: str | None = None,
+    area: str | None = None,
+    rating: float | None = None,
+) -> str:
+    """``1. pizza palace — 1.00 · Pizza Palace · Italienisch · Kreuzberg · ★ 4,5`` -- the
+    trailing facts (T21/Q17) are appended only when enrichment supplied them."""
+    line = f"{index}. {text} — {format_weight(weight)}"
+    extras: list[str] = []
+    if canonical and canonical.casefold() != text.casefold():
+        extras.append(canonical)
+    if category:
+        extras.append(category)
+    if area:
+        extras.append(area)
+    if rating is not None:
+        extras.append(f"★ {rating:.1f}".replace(".", ","))
+    if extras:
+        line += " · " + " · ".join(extras)
+    return line
 
 
 def list_retired_block(lines: list[str]) -> str:
