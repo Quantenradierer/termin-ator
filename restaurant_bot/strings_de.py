@@ -91,6 +91,17 @@ def list_retired_line(text: str, visited_on: str) -> str:
     return f"• {text} (besucht am {visited_on})"
 
 
+def list_sent_dm() -> str:
+    return "📬 Ich hab dir die Liste per Direktnachricht geschickt."
+
+
+def list_dm_failed() -> str:
+    return (
+        "❌ Ich konnte dir keine Direktnachricht schicken. Bitte erlaube DMs von "
+        "Servermitgliedern und versuch es noch einmal."
+    )
+
+
 # --- /remove-restaurant ------------------------------------------------
 def restaurant_removed(text: str) -> str:
     return f"🗑️ **{text}** wurde von der Liste entfernt."

@@ -73,6 +73,12 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
             ]
             blocks.append(strings_de.list_retired_block(retired_lines))
 
-        await interaction.response.send_message(blocks[0])
-        for block in blocks[1:]:
-            await interaction.followup.send(block)
+        # Sent via DM (not into the channel) so the list doesn't spam it.
+        try:
+            for block in blocks:
+                await interaction.user.send(block)
+        except discord.Forbidden:
+            await interaction.response.send_message(strings_de.list_dm_failed(), ephemeral=True)
+            return
+
+        await interaction.response.send_message(strings_de.list_sent_dm(), ephemeral=True)
