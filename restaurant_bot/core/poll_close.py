@@ -7,6 +7,10 @@ German announcement, and archives everything atomically.
 ``close_poll`` is idempotent: if there is no ``active_poll`` row it does nothing, and
 ``Database.archive_poll`` clears that row as part of its transaction, so a second call is a
 no-op.
+
+The winner announcement also asks "Wer ist alles dabei?" (T22): whoever reacts to that
+message is who the visit-day reminder (T19) pings, read live off the message's reactions at
+reminder time rather than snapshotting poll voters here.
 """
 
 from __future__ import annotations
@@ -59,30 +63,12 @@ async def _finalised_message(channel: object, message_id: int) -> object:
     return message
 
 
-async def _safe_send(channel: object, content: str) -> None:
+async def _safe_send(channel: object, content: str) -> object | None:
     try:
-        await channel.send(content)  # type: ignore[attr-defined]
+        return await channel.send(content)  # type: ignore[attr-defined]
     except Exception:
         log.exception("failed to send poll-close message")
-
-
-async def _all_voter_ids(poll: object) -> list[int]:
-    """Best-effort de-duplicated list of Discord user ids that voted on any answer."""
-    if poll is None:
-        return []
-    ids: list[int] = []
-    seen: set[int] = set()
-    for answer in poll.answers:  # type: ignore[attr-defined]
-        if not hasattr(answer, "voters"):
-            continue
-        try:
-            async for user in answer.voters():
-                if user.id not in seen:
-                    seen.add(user.id)
-                    ids.append(user.id)
-        except Exception:
-            log.exception("failed to fetch voters for answer %s", getattr(answer, "id", "?"))
-    return ids
+        return None
 
 
 def _remind_at(dinner_date: str, config: Config) -> str:
@@ -180,15 +166,21 @@ async def close_poll(
         for o in options
     ]
 
+    # Post the winner announcement (with the "who's in?" attendance question) *before*
+    # archiving, so its message id can be stored on the reminder for later reaction lookup.
+    announcement_message_id: int | None = None
+    if channel is not None and winner_id is not None:
+        sent = await _safe_send(channel, strings_de.poll_winner(texts[winner_id], date_label))
+        announcement_message_id = getattr(sent, "id", None)
+
     reminder: PendingReminder | None = None
     if winner_id is not None:
-        voter_ids = await _all_voter_ids(poll)
         reminder = PendingReminder(
             channel_id=active.channel_id,
             restaurant_text=texts[winner_id],
             visit_date=active.dinner_date,
             remind_at=_remind_at(active.dinner_date, config),
-            voter_ids=voter_ids,
+            message_id=announcement_message_id,
             created_at=closed_at,
         )
 
@@ -207,9 +199,6 @@ async def close_poll(
         deactivate_restaurant_id=winner_id,
         reminder=reminder,
     )
-
-    if channel is not None and winner_id is not None:
-        await _safe_send(channel, strings_de.poll_winner(texts[winner_id], date_label))
     return poll_id
 
 

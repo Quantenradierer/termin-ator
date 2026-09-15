@@ -63,8 +63,12 @@ async def test_migration_adds_visit_date(tmp_path) -> None:
         assert {"opening_hours_json", "enrichment_status", "enrichment_attempts"} <= cols
         assert retired[0].enrichment is not None
         assert retired[0].enrichment.status == "pending"
+        # v5 adds reminders.message_id
+        async with db._conn.execute("PRAGMA table_info(reminders)") as cur:
+            reminder_cols = {r["name"] for r in await cur.fetchall()}
+        assert "message_id" in reminder_cols
         async with db._conn.execute("SELECT version FROM schema_version") as cur:
-            assert (await cur.fetchone())["version"] == 4
+            assert (await cur.fetchone())["version"] == 5
     finally:
         await db.close()
 
@@ -89,13 +93,13 @@ async def test_reminder_roundtrip(db: Database) -> None:
             restaurant_text=r.text,
             visit_date="2026-10-05",
             remind_at="2026-10-05T07:00:00+00:00",
-            voter_ids=[5, 6, 7],
+            message_id=999,
             created_at=NOW.isoformat(),
         ),
     )
     pending = await db.pending_reminders()
     assert len(pending) == 1
-    assert pending[0].voter_ids == [5, 6, 7]
+    assert pending[0].message_id == 999
     assert pending[0].channel_id == 88
 
     await db.mark_reminder_sent(pending[0].id)

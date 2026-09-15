@@ -6,6 +6,10 @@ audited or rebuilt if ``EMA_LAMBDA`` changes (Q32).
 Schema v4 (T20) adds web-search enrichment columns to ``restaurants`` (canonical name,
 address/area, category, Google-style opening-hours JSON, rating, ..., plus
 ``enrichment_status`` / ``enrichment_attempts`` for the background worker).
+
+Schema v5 (T22) adds ``reminders.message_id``: the winner-announcement message that asks
+"Wer ist alles dabei?" -- the visit-day reminder pings whoever reacted to it (replacing the
+old "everyone who voted" list, kept as ``voter_ids`` but no longer populated).
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ from dataclasses import dataclass
 
 import aiosqlite
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Enrichment columns added to `restaurants` at v4 (T20). Kept as one list so the fresh-DB
 # schema and the ALTER-based migration stay in sync.
@@ -127,7 +131,8 @@ CREATE TABLE IF NOT EXISTS reminders (
     restaurant_text TEXT    NOT NULL,
     visit_date      TEXT    NOT NULL,
     remind_at       TEXT    NOT NULL,   -- ISO-8601 UTC
-    voter_ids       TEXT    NOT NULL,   -- JSON array of Discord user ids
+    voter_ids       TEXT    NOT NULL,   -- legacy (pre-v5), unused; kept for old rows
+    message_id      INTEGER,            -- winner-announcement message; reactions = attendees
     created_at      TEXT    NOT NULL,
     sent            INTEGER NOT NULL DEFAULT 0
 );
@@ -210,7 +215,7 @@ class PendingReminder:
     restaurant_text: str
     visit_date: str  # ISO date
     remind_at: str  # ISO-8601 UTC
-    voter_ids: list[int]
+    message_id: int | None  # winner-announcement message; its reactions = attendees
     created_at: str
 
 
@@ -221,7 +226,7 @@ class Reminder:
     restaurant_text: str
     visit_date: str
     remind_at: str
-    voter_ids: list[int]
+    message_id: int | None
     sent: bool
 
 
@@ -230,13 +235,15 @@ def normalise(text: str) -> str:
 
 
 def _row_to_reminder(row: aiosqlite.Row) -> Reminder:
+    keys = row.keys()
+    message_id = row["message_id"] if "message_id" in keys else None
     return Reminder(
         id=row["id"],
         channel_id=row["channel_id"],
         restaurant_text=row["restaurant_text"],
         visit_date=row["visit_date"],
         remind_at=row["remind_at"],
-        voter_ids=list(json.loads(row["voter_ids"])),
+        message_id=message_id,
         sent=bool(row["sent"]),
     )
 
@@ -340,6 +347,11 @@ class Database:
             for name, decl in _ENRICHMENT_COLUMNS:
                 if name not in existing:
                     await self._conn.execute(f"ALTER TABLE restaurants ADD COLUMN {name} {decl}")
+        if current < 5:
+            async with self._conn.execute("PRAGMA table_info(reminders)") as cur:
+                existing = {r["name"] for r in await cur.fetchall()}
+            if "message_id" not in existing:
+                await self._conn.execute("ALTER TABLE reminders ADD COLUMN message_id INTEGER")
         await self._conn.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
 
     async def close(self) -> None:
@@ -613,15 +625,16 @@ class Database:
                 await self._conn.execute(
                     "INSERT INTO reminders "
                     "(poll_id, channel_id, restaurant_text, visit_date, remind_at, "
-                    " voter_ids, created_at, sent) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+                    " voter_ids, message_id, created_at, sent) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     (
                         poll_id,
                         reminder.channel_id,
                         reminder.restaurant_text,
                         reminder.visit_date,
                         reminder.remind_at,
-                        json.dumps(reminder.voter_ids),
+                        json.dumps([]),
+                        reminder.message_id,
                         reminder.created_at,
                     ),
                 )

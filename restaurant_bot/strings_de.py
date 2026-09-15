@@ -164,7 +164,11 @@ def poll_started(date_label: str) -> str:
 
 # --- poll close -------------------------------------------------------
 def poll_winner(text: str, date_label: str) -> str:
-    return f"🏆 Gewinner: **{text}** — {date_label}"
+    return (
+        f"🏆 Gewinner: **{text}** — {date_label}\n"
+        "Wer ist alles dabei? Reagiert mit einem Emoji auf diese Nachricht, damit wir "
+        "wissen, für wie viele wir reservieren müssen."
+    )
 
 
 def poll_no_votes(date_label: str) -> str:

@@ -30,9 +30,11 @@ All bot replies are in **German**; the command names are English.
 - **Winner** = most approvals. Tie → highest current weight wins; still tied → random.
   The winner is **retired** (dropped from future polls); bring it back later with
   `/reactivate-restaurant`, which resets its weight to `1.0`.
-- On the **visit date** at `REMINDER_HOUR` local time, the bot posts a reminder in the
-  poll's channel that @-mentions everyone who voted in the poll (any option). Survives
-  restarts; if the bot was down for more than 12 h past the due time the reminder is skipped.
+- The winner announcement also asks **"Wer ist alles dabei?"** — react with any emoji to say
+  you're coming. On the **visit date** at `REMINDER_HOUR` local time, the bot posts a
+  reminder in the poll's channel that @-mentions everyone who reacted to that message (read
+  live at reminder time, so a late reaction still counts). Survives restarts; if the bot was
+  down for more than 12 h past the due time the reminder is skipped.
 - **Zero votes** → no winner, no retirement, no weight changes.
 
 ### Restaurant enrichment
@@ -75,7 +77,7 @@ Copy `.env.example` to `.env` and fill it in:
 | `SQLITE_PATH` | no | `./data/restaurants.db` | Database file (in Docker: on the mounted volume) |
 | `EMA_LAMBDA` | no | `0.3` | Popularity smoothing factor, `0 < λ ≤ 1` |
 | `WEIGHT_FLOOR` | no | `0.05` | Minimum weight after a recalculation |
-| `REMINDER_HOUR` | no | `9` | Local hour (0–23) on the visit date to ping the winning voters |
+| `REMINDER_HOUR` | no | `9` | Local hour (0–23) on the visit date to ping everyone who reacted to the winner announcement |
 | `OPENAI_API_KEY` | yes | — | OpenAI key for the web-search enrichment |
 | `OPENAI_MODEL` | no | `gpt-4.1` | Model used for enrichment |
 | `RESTAURANT_CITY` | yes | — | City the group eats in (e.g. `Hamburg, Germany`); anchors name lookups |

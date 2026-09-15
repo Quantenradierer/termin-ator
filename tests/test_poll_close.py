@@ -10,8 +10,9 @@ NOW = _dt.datetime(2026, 9, 20, 12, 0, tzinfo=_dt.UTC)
 
 
 class _FakeUser:
-    def __init__(self, user_id: int) -> None:
+    def __init__(self, user_id: int, *, bot: bool = False) -> None:
         self.id = user_id
+        self.bot = bot
 
 
 # --- fake discord objects --------------------------------------------
@@ -38,21 +39,52 @@ class FakePoll:
         self._finalised = True
 
 
+class FakeReaction:
+    """A message reaction; ``users()`` yields who reacted (T22 attendance tracking)."""
+
+    def __init__(self, user_ids: list[int], *, bot_ids: set[int] | None = None) -> None:
+        self._user_ids = user_ids
+        self._bot_ids = bot_ids or set()
+
+    async def users(self, *_args, **_kwargs):
+        for uid in self._user_ids:
+            yield _FakeUser(uid, bot=uid in self._bot_ids)
+
+
 class FakeMessage:
-    def __init__(self, poll: FakePoll) -> None:
+    def __init__(
+        self,
+        poll: FakePoll | None = None,
+        *,
+        message_id: int = 0,
+        reactions: list[FakeReaction] | None = None,
+    ) -> None:
         self.poll = poll
+        self.id = message_id
+        self.reactions = reactions or []
 
 
 class FakeChannel:
-    def __init__(self, message: FakeMessage) -> None:
-        self._message = message
+    def __init__(self, message: FakeMessage | None = None) -> None:
+        self._messages: dict[int, FakeMessage] = {}
+        if message is not None:
+            self._messages[message.id] = message
         self.sent: list[str] = []
+        self._next_id = 10_000
 
-    async def fetch_message(self, _message_id: int) -> FakeMessage:
-        return self._message
+    def register(self, message: FakeMessage) -> None:
+        """Make an extra message fetchable, e.g. an attendance message with reactions."""
+        self._messages[message.id] = message
 
-    async def send(self, content: str, **_kwargs) -> None:
+    async def fetch_message(self, message_id: int) -> FakeMessage:
+        return self._messages[message_id]
+
+    async def send(self, content: str, **_kwargs) -> FakeMessage:
         self.sent.append(content)
+        self._next_id += 1
+        message = FakeMessage(message_id=self._next_id)
+        self._messages[message.id] = message
+        return message
 
 
 class FakeClient:
@@ -88,7 +120,7 @@ async def _seed(
     await db.set_active_poll(poll, [(i + 1, r.id) for i, r in enumerate(restaurants)])
     voters = voters or [[] for _ in votes]
     answers = [FakeAnswer(i + 1, v, voters[i]) for i, v in enumerate(votes)]
-    channel = FakeChannel(FakeMessage(FakePoll(answers)))
+    channel = FakeChannel(FakeMessage(FakePoll(answers), message_id=poll.message_id))
     return restaurants, channel, FakeClient(channel)
 
 
@@ -114,10 +146,10 @@ async def test_normal_path(db: Database, config) -> None:
         assert (await cur.fetchone())["status"] == "completed"
 
 
-async def test_creates_visit_reminder_for_all_voters(db: Database, config) -> None:
-    # Alpha wins, but the reminder pings everyone who voted on any answer;
-    # 222 voted for two answers and must appear once.
-    _, _channel, client = await _seed(db, [3, 1, 0], voters=[[111, 222], [222, 999], []])
+async def test_creates_visit_reminder_pointing_at_announcement(db: Database, config) -> None:
+    # Alpha wins; the reminder should point at the winner-announcement message (T22) so
+    # attendance can be read from its reactions later, not from who voted in the poll.
+    restaurants, channel, client = await _seed(db, [3, 1, 0])
     await close_poll(client, db, config, now=NOW, rng=random.Random(0))
 
     pending = await db.pending_reminders()
@@ -125,11 +157,30 @@ async def test_creates_visit_reminder_for_all_voters(db: Database, config) -> No
     reminder = pending[0]
     assert reminder.restaurant_text == "Alpha"
     assert reminder.visit_date == "2026-09-26"
-    assert sorted(reminder.voter_ids) == [111, 222, 999]
-    assert len(reminder.voter_ids) == len(set(reminder.voter_ids))  # de-duplicated
+    assert reminder.message_id is not None
+    assert "Wer ist alles dabei?" in channel.sent[0]
     # 09:00 Europe/Berlin on 2026-09-26 is 07:00 UTC (CEST, UTC+2).
     assert reminder.remind_at == "2026-09-26T07:00:00+00:00"
     assert reminder.sent is False
+
+
+async def test_reminder_message_id_none_when_announcement_send_fails(db: Database, config) -> None:
+    # If the announcement can't be posted (e.g. missing permissions), the reminder is still
+    # created best-effort, just with no message to read attendance reactions from -- it will
+    # fire with no mentions rather than not at all.
+    _, channel, client = await _seed(db, [3, 1, 0])
+
+    async def _raise(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    channel.send = _raise  # type: ignore[method-assign]
+
+    await close_poll(client, db, config, now=NOW, rng=random.Random(0))
+    pending = await db.pending_reminders()
+    assert len(pending) == 1
+    assert pending[0].message_id is None
+
+
 
 
 async def test_no_reminder_when_zero_votes(db: Database, config) -> None:

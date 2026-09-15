@@ -5,7 +5,10 @@ that sleeps until the poll expiry, backed by a check on startup (in case the bot
 when the poll ended) and a slow safety-net loop.
 
 The same scheduler also fires the visit-day reminder: on the dinner date at
-``config.reminder_hour`` local time it pings everyone who voted for the winning restaurant.
+``config.reminder_hour`` local time it pings everyone who reacted to the winner-announcement
+message's "Wer ist alles dabei?" question (T22) -- read live off that message's reactions,
+not a snapshot taken at poll-close time, so a reaction added after the poll closed still
+counts.
 """
 
 from __future__ import annotations
@@ -111,6 +114,33 @@ class PollScheduler:
             except Exception:
                 log.exception("safety-net loop iteration failed")
 
+    # -- attendance (reactions on the winner announcement) --------
+    @staticmethod
+    async def _attendee_ids(channel: object, message_id: int | None) -> list[int]:
+        """De-duplicated ids of everyone (non-bot) who reacted to the attendance message."""
+        if message_id is None:
+            return []
+        try:
+            message = await channel.fetch_message(message_id)  # type: ignore[attr-defined]
+        except Exception:
+            log.exception("failed to fetch attendance message %s", message_id)
+            return []
+        ids: list[int] = []
+        seen: set[int] = set()
+        for reaction in getattr(message, "reactions", []):
+            try:
+                async for user in reaction.users():
+                    if getattr(user, "bot", False):
+                        continue
+                    if user.id not in seen:
+                        seen.add(user.id)
+                        ids.append(user.id)
+            except Exception:
+                log.exception(
+                    "failed to fetch reaction users for message %s", message_id
+                )
+        return ids
+
     # -- visit-day reminders -------------------------------------
     async def _reconcile_reminders(self) -> None:
         now = _dt.datetime.now(_dt.UTC)
@@ -156,7 +186,8 @@ class PollScheduler:
                 log.warning("reminder %s: channel %s unresolved", reminder_id, reminder.channel_id)
                 return  # try again on the next reconcile / safety-net tick
 
-            mentions = " ".join(f"<@{uid}>" for uid in reminder.voter_ids)
+            attendee_ids = await self._attendee_ids(channel, reminder.message_id)
+            mentions = " ".join(f"<@{uid}>" for uid in attendee_ids)
             try:
                 await channel.send(  # type: ignore[attr-defined]
                     strings_de.visit_reminder(reminder.restaurant_text, mentions),

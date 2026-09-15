@@ -5,19 +5,28 @@ import json
 
 from restaurant_bot.db import ActivePoll, Database
 from restaurant_bot.lifecycle import PollScheduler
-from tests.test_poll_close import FakeAnswer, FakeChannel, FakeClient, FakeMessage, FakePoll
+from tests.test_poll_close import (
+    FakeAnswer,
+    FakeChannel,
+    FakeClient,
+    FakeMessage,
+    FakePoll,
+    FakeReaction,
+)
 
 NOW = _dt.datetime(2026, 9, 20, 12, 0, tzinfo=_dt.UTC)
 
+_ATTENDANCE_MESSAGE_ID = 777
+
 
 async def _insert_reminder(
-    db: Database, *, remind_at: _dt.datetime, channel_id: int = 1, voter_ids=(111, 222)
+    db: Database, *, remind_at: _dt.datetime, channel_id: int = 1, message_id=_ATTENDANCE_MESSAGE_ID
 ) -> int:
     cur = await db._conn.execute(
         "INSERT INTO reminders (poll_id, channel_id, restaurant_text, visit_date, "
-        "remind_at, voter_ids, created_at, sent) VALUES (NULL, ?, 'Alpha', '2026-09-26', "
-        "?, ?, ?, 0)",
-        (channel_id, remind_at.isoformat(), json.dumps(list(voter_ids)), NOW.isoformat()),
+        "remind_at, voter_ids, message_id, created_at, sent) VALUES (NULL, ?, 'Alpha', "
+        "'2026-09-26', ?, ?, ?, ?, 0)",
+        (channel_id, remind_at.isoformat(), json.dumps([]), message_id, NOW.isoformat()),
     )
     await db._conn.commit()
     return cur.lastrowid
@@ -37,7 +46,7 @@ async def _seed_active_poll(db: Database, expires_at: _dt.datetime) -> FakeClien
         [(i + 1, r.id) for i, r in enumerate(restaurants)],
     )
     answers = [FakeAnswer(1, 3), FakeAnswer(2, 1)]
-    return FakeClient(FakeChannel(FakeMessage(FakePoll(answers))))
+    return FakeClient(FakeChannel(FakeMessage(FakePoll(answers), message_id=1)))
 
 
 async def test_reconcile_no_active_poll(db: Database, config) -> None:
@@ -72,8 +81,20 @@ async def test_reconcile_schedules_future_poll(db: Database, config) -> None:
     scheduler.cancel()
 
 
-async def test_due_reminder_fires_and_pings_voters(db: Database, config) -> None:
+async def test_due_reminder_fires_and_pings_attendees(db: Database, config) -> None:
     channel = FakeChannel(FakeMessage(FakePoll([])))
+    # 111 and 222 reacted with different emoji, a bot's own reaction is excluded, and a
+    # user who reacted twice (once per emoji) still appears only once.
+    channel.register(
+        FakeMessage(
+            message_id=_ATTENDANCE_MESSAGE_ID,
+            reactions=[
+                FakeReaction([111, 222]),
+                FakeReaction([222, 999], bot_ids={999}),
+                FakeReaction([]),
+            ],
+        )
+    )
     client = FakeClient(channel)
     rid = await _insert_reminder(db, remind_at=_dt.datetime.now(_dt.UTC) - _dt.timedelta(minutes=5))
     scheduler = PollScheduler(client, db, config)
@@ -82,8 +103,23 @@ async def test_due_reminder_fires_and_pings_voters(db: Database, config) -> None
 
     assert len(channel.sent) == 1
     assert "<@111>" in channel.sent[0] and "<@222>" in channel.sent[0]
+    assert "<@999>" not in channel.sent[0]  # bot's own reaction excluded
     assert "Alpha" in channel.sent[0]
     assert (await db.get_reminder(rid)).sent is True
+
+
+async def test_due_reminder_with_no_reactions_pings_nobody(db: Database, config) -> None:
+    channel = FakeChannel(FakeMessage(FakePoll([])))
+    channel.register(FakeMessage(message_id=_ATTENDANCE_MESSAGE_ID))
+    client = FakeClient(channel)
+    await _insert_reminder(db, remind_at=_dt.datetime.now(_dt.UTC) - _dt.timedelta(minutes=5))
+    scheduler = PollScheduler(client, db, config)
+
+    await scheduler.reconcile()
+
+    assert len(channel.sent) == 1
+    assert "<@" not in channel.sent[0]
+    assert "Alpha" in channel.sent[0]
 
 
 async def test_future_reminder_is_scheduled_not_sent(db: Database, config) -> None:
