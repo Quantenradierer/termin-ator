@@ -76,7 +76,7 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
         # Sent via DM (not into the channel) so the list doesn't spam it.
         try:
             for block in blocks:
-                await interaction.user.send(block)
+                await interaction.user.send(block, suppress_embeds=True)
         except discord.Forbidden:
             await interaction.response.send_message(strings_de.list_dm_failed(), ephemeral=True)
             return

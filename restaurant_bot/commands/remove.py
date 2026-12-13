@@ -47,4 +47,6 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
                 return
 
         await deps.db.hard_delete(found.id)
-        await interaction.response.send_message(strings_de.restaurant_removed(found.text))
+        await interaction.response.send_message(
+            strings_de.restaurant_removed(found.text), suppress_embeds=True
+        )

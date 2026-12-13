@@ -38,4 +38,6 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
             return
 
         await deps.db.reactivate(found.id)
-        await interaction.response.send_message(strings_de.restaurant_reactivated(found.text))
+        await interaction.response.send_message(
+            strings_de.restaurant_reactivated(found.text), suppress_embeds=True
+        )

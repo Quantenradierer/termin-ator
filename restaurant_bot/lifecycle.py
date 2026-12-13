@@ -192,6 +192,7 @@ class PollScheduler:
                 await channel.send(  # type: ignore[attr-defined]
                     strings_de.visit_reminder(reminder.restaurant_text, mentions),
                     allowed_mentions=discord.AllowedMentions(users=True),
+                    suppress_embeds=True,
                 )
             except Exception:
                 log.exception("failed to send reminder %s", reminder_id)

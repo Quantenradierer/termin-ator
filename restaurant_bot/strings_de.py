@@ -107,6 +107,14 @@ def restaurant_removed(text: str) -> str:
     return f"🗑️ **{text}** wurde von der Liste entfernt."
 
 
+def poll_unknown_restaurant(name: str) -> str:
+    return f"❌ „{name}“ steht nicht auf der aktiven Liste."
+
+
+def poll_too_many_chosen(maximum: int) -> str:
+    return f"❌ Es können höchstens {maximum} Restaurants ausgewählt werden."
+
+
 def restaurant_not_found() -> str:
     return "❌ Dieses Restaurant steht nicht (mehr) auf der aktiven Liste."
 

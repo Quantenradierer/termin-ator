@@ -65,7 +65,7 @@ async def _finalised_message(channel: object, message_id: int) -> object:
 
 async def _safe_send(channel: object, content: str) -> object | None:
     try:
-        return await channel.send(content)  # type: ignore[attr-defined]
+        return await channel.send(content, suppress_embeds=True)  # type: ignore[attr-defined]
     except Exception:
         log.exception("failed to send poll-close message")
         return None

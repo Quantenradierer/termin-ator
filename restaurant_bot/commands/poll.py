@@ -37,13 +37,37 @@ def _open_on(restaurant: Restaurant, dinner: _dt.date) -> bool:
     return is_open_on(hours, dinner)
 
 
-def _select(restaurants: list[Restaurant], rng: random.Random) -> list[Restaurant]:
-    if len(restaurants) > MAX_POLL_OPTIONS:
+def _select(
+    restaurants: list[Restaurant], rng: random.Random, limit: int = MAX_POLL_OPTIONS
+) -> list[Restaurant]:
+    if len(restaurants) > limit:
         weights = [r.weight for r in restaurants]
-        return weighted_sample_without_replacement(restaurants, weights, MAX_POLL_OPTIONS, rng=rng)
+        return weighted_sample_without_replacement(restaurants, weights, limit, rng=rng)
     chosen = list(restaurants)
     rng.shuffle(chosen)
     return chosen
+
+
+_SEP = ";"
+
+
+async def _restaurant_autocomplete(
+    interaction: discord.Interaction, current: str, deps: Deps
+) -> list[app_commands.Choice[str]]:
+    """Complete the last ``;``-separated segment, keeping the already typed ones."""
+    head, _, last = current.rpartition(_SEP)
+    typed = {t.strip().casefold() for t in head.split(_SEP) if t.strip()}
+    prefix = f"{head.strip()}{_SEP} " if head.strip() else ""
+    needle = last.strip().casefold()
+    choices: list[app_commands.Choice[str]] = []
+    for r in await deps.db.list_active():
+        if needle in r.text.casefold() and r.text.casefold() not in typed:
+            value = prefix + r.text
+            if len(value) <= 100:
+                choices.append(app_commands.Choice(name=value[:100], value=value))
+        if len(choices) >= 25:
+            break
+    return choices
 
 
 async def _discard_existing(interaction: discord.Interaction, deps: Deps) -> bool:
@@ -67,6 +91,11 @@ async def _discard_existing(interaction: discord.Interaction, deps: Deps) -> boo
 
 
 def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
+    async def _ac(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await _restaurant_autocomplete(interaction, current, deps)
+
     @tree.command(
         name="start-poll",
         description="Eine Restaurant-Umfrage für ein Datum starten.",
@@ -74,11 +103,14 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
     @app_commands.describe(
         date="Datum, z. B. 12.09.2026, 12.09. oder 2026-09-12",
         duration_hours=f"Laufzeit in Stunden (Standard {DEFAULT_POLL_DURATION_HOURS} = 7 Tage)",
+        restaurants="Optional: Restaurants, die auf jeden Fall dabei sein sollen (mit ; getrennt)",
     )
+    @app_commands.autocomplete(restaurants=_ac)
     async def start_poll(
         interaction: discord.Interaction,
         date: str,
         duration_hours: int | None = None,
+        restaurants: str | None = None,
     ) -> None:
         today = _dt.datetime.now(deps.config.tz).date()
         try:
@@ -93,6 +125,25 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
         duration = duration_hours or DEFAULT_POLL_DURATION_HOURS
         duration = max(MIN_POLL_DURATION_HOURS, min(MAX_POLL_DURATION_HOURS, duration))
 
+        forced: list[Restaurant] = []
+        if restaurants:
+            for name in (t.strip() for t in restaurants.split(_SEP)):
+                if not name:
+                    continue
+                found = await deps.db.find_by_norm(name)
+                if found is None or not found.active:
+                    await interaction.response.send_message(
+                        strings_de.poll_unknown_restaurant(name), ephemeral=True
+                    )
+                    return
+                if found.id not in {r.id for r in forced}:
+                    forced.append(found)
+            if len(forced) > MAX_POLL_OPTIONS:
+                await interaction.response.send_message(
+                    strings_de.poll_too_many_chosen(MAX_POLL_OPTIONS), ephemeral=True
+                )
+                return
+
         active_restaurants = await deps.db.list_active()
         # Silently drop restaurants that are closed at 19:00 on the dinner date (Q9).
         open_restaurants = [r for r in active_restaurants if _open_on(r, dinner)]
@@ -102,14 +153,20 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
                 ephemeral=True,
             )
             return
-        active_restaurants = open_restaurants
+        forced_ids = {r.id for r in forced}
+        active_restaurants = [r for r in open_restaurants if r.id not in forced_ids]
 
         await interaction.response.defer(ephemeral=True)
 
         discarded = await _discard_existing(interaction, deps)
 
         rng = random.Random()
-        chosen = _select(active_restaurants, rng)
+        # Explicitly chosen restaurants are always in (even if closed that day); the
+        # remaining slots are filled by the usual weighted draw.
+        chosen = list(forced)
+        slots = MAX_POLL_OPTIONS - len(forced)
+        chosen += _select(active_restaurants, rng, slots)
+        rng.shuffle(chosen)
         date_label = strings_de.format_date_de(dinner)
 
         poll_obj = discord.Poll(
@@ -143,7 +200,7 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
         companion = [strings_de.poll_companion_header(date_label)]
         for i, restaurant in enumerate(chosen, start=1):
             companion.append(strings_de.poll_companion_line(i, restaurant.text))
-        await channel.send("\n".join(companion))
+        await channel.send("\n".join(companion), suppress_embeds=True)
 
         deps.scheduler.schedule(expires_at)
 

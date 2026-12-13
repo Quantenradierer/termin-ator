@@ -35,10 +35,14 @@ def setup(tree: app_commands.CommandTree, deps: Deps) -> None:
         try:
             restaurant = await deps.db.add_restaurant(text, now=_dt.datetime.now(_dt.UTC))
         except AlreadyExists:
-            await interaction.response.send_message(strings_de.restaurant_already_exists(text))
+            await interaction.response.send_message(
+                strings_de.restaurant_already_exists(text), suppress_embeds=True
+            )
             return
 
         # Fire the web-search enrichment in the background (T20); the reply goes out now
         # and the metadata fills in later (Q6, Q15, Q26).
         deps.enrichment.enqueue(restaurant.id)
-        await interaction.response.send_message(strings_de.restaurant_added(text))
+        await interaction.response.send_message(
+            strings_de.restaurant_added(text), suppress_embeds=True
+        )
